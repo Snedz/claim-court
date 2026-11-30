@@ -80,6 +80,21 @@ Observed on the shipped code (Python 3.12, dependencies installed): decision lay
 | `demo/demo_flow.py` | The end-to-end demo surface |
 | `test_*.py` | The five test files described above |
 
+## Harbor decision records
+
+Set `harbor_records_path` to opt in and optionally pass a PEM
+`harbor_signing_key`:
+
+```python
+runner = PaymentRunner(
+    gate, client, harbor_records_path="harbor-records.jsonl"
+)
+```
+
+Only integer (not bool) amounts with non-empty currency and payee are emitted.
+Use one runner per file; concurrent writers can invalidate its chain. CI
+checks record format only, not gate quality.
+
 ## What's next
 
 - The same scenes against the live PayPal sandbox — the credential-gated live run is the next verification step; the client itself is implemented and tested.

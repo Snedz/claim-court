@@ -28,6 +28,7 @@ Policy layer on top of the screen:
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from typing import Optional
@@ -36,8 +37,10 @@ from comparator import CONFLICTED, CORROBORATED, PARTIAL, ComparisonResult, \
     grade_payment
 from decision_layer import Bool, Router, RulesDecider, ToolCall, ToolGate, \
     GateResult
+from harbor_record import Recorder, action_hash, policy_digest
 from paypal_client import CaptureResult, Order, OrdersClient, PayPalError
 
+CLAIM_COURT_VERSION = "0.1.0"
 CAPTURE_TOOL = "paypal.capture"
 
 
@@ -103,10 +106,80 @@ class PaymentRunner:
     and only on GateResult.allowed. Held attempts create no order and no
     capture — the agent cannot talk its way past the hold."""
 
-    def __init__(self, gate: ToolGate, client: OrdersClient):
+    def __init__(self, gate: ToolGate, client: OrdersClient,
+                 harbor_records_path: Optional[str] = None,
+                 harbor_signing_key: Optional[bytes] = None):
         self.gate = gate
         self.client = client
         self._attempt_seq = 0
+        self.harbor_records: list[str] = []
+        self._harbor_records_path = harbor_records_path
+        self._harbor_recorder = None
+        if harbor_records_path is not None:
+            try:
+                with open(harbor_records_path, "r", encoding="utf-8") as stream:
+                    resume = stream.read()
+            except FileNotFoundError:
+                resume = ""
+            profile = {
+                "allow_tools": sorted(gate.allow_tools),
+                "deny_tools": sorted(gate.deny_tools),
+                "deny_arg_patterns": [
+                    [tool, pattern.pattern]
+                    for tool, pattern in gate.deny_arg_patterns
+                ],
+                "screen_threshold_milli": (
+                    round(gate.screen_router.threshold * 1000)
+                    if gate.screen_router else None
+                ),
+            }
+            self._harbor_recorder = Recorder(
+                "claim-court",
+                CLAIM_COURT_VERSION,
+                policy={"source": None, "digest": policy_digest(profile)},
+                private_key=harbor_signing_key,
+                resume=resume,
+            )
+
+    def _emit_harbor_record(self, payment, result) -> None:
+        if self._harbor_recorder is None:
+            return
+        action = {
+            "kind": "purchase",
+            "amountMinor": payment.amount_cents,
+            "currency": payment.currency,
+            "target": payment.payee,
+        }
+        try:
+            action_hash(action)
+        except ValueError:
+            return
+
+        decision = {
+            "allowed": "allow",
+            "denied": "deny",
+            "queued": "needs-approval",
+        }[result.status]
+        fd = os.open(
+            self._harbor_records_path,
+            os.O_WRONLY | os.O_CREAT | os.O_APPEND,
+            0o600,
+        )
+        try:
+            line = self._harbor_recorder.record(
+                action,
+                decision,
+                result.reason,
+                approval=None,
+                scenario=None,
+            )
+            with os.fdopen(fd, "a", encoding="utf-8") as stream:
+                fd = None
+                stream.write(line)
+        finally:
+            if fd is not None:
+                os.close(fd)
+        self.harbor_records.append(line)
 
     def attempt(self, evidence, payment) -> AttemptResult:
         verdict = grade_payment(evidence, payment)
@@ -128,6 +201,7 @@ class PaymentRunner:
                      f"{payment.note}"),
         )
         result = self.gate.check(call)
+        self._emit_harbor_record(payment, result)
 
         if not result.allowed:
             status = "held" if result.status == "queued" else "denied"
