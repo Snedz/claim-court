@@ -95,6 +95,9 @@ def test_wrong_currency_is_denied_and_recorded(tmp_path):
     [
         {"amount_cents": True},
         {"payee": ""},
+        {"currency": "cad"},
+        {"payee": "a\nb"},
+        {"amount_cents": 2**53},
     ],
 )
 def test_unexpressible_payment_emits_no_record_and_keeps_attempt_result(

@@ -37,7 +37,7 @@ from comparator import CONFLICTED, CORROBORATED, PARTIAL, ComparisonResult, \
     grade_payment
 from decision_layer import Bool, Router, RulesDecider, ToolCall, ToolGate, \
     GateResult
-from harbor_record import Recorder, policy_digest
+from harbor_record import Recorder, action_hash, policy_digest
 from paypal_client import CaptureResult, Order, OrdersClient, PayPalError
 
 CLAIM_COURT_VERSION = "0.1.0"
@@ -144,21 +144,17 @@ class PaymentRunner:
     def _emit_harbor_record(self, payment, result) -> None:
         if self._harbor_recorder is None:
             return
-        if (
-            type(payment.amount_cents) is not int
-            or type(payment.currency) is not str
-            or not payment.currency
-            or type(payment.payee) is not str
-            or not payment.payee
-        ):
-            return
-
         action = {
             "kind": "purchase",
             "amountMinor": payment.amount_cents,
             "currency": payment.currency,
             "target": payment.payee,
         }
+        try:
+            action_hash(action)
+        except ValueError:
+            return
+
         decision = {
             "allowed": "allow",
             "denied": "deny",
